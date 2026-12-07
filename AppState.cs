@@ -34,9 +34,6 @@ namespace SubMonitorSleeper
         /// <summary>消灯時の D6 値（4 / 5）を変える。</summary>
         void SetPowerOffValue(uint value);
 
-        /// <summary>今の Windows の「画面をオフにする」時間。</summary>
-        PowerTimeout GetCurrentTimeout();
-
         /// <summary>今のホットキーが実際に登録できていて、押せば効く状態か。</summary>
         bool IsHotkeyRegistered { get; }
 

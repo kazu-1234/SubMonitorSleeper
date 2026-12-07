@@ -78,7 +78,7 @@ namespace SubMonitorSleeper.Views
 
         // ───────── 対象モニター ─────────
 
-        // ComboBox の各項目に対応する「範囲」と固定 ID（先頭 3 つは 自動（サブ, null）/ メインだけ / 両方）
+        // ComboBox の各項目に対応する「範囲」と固定 ID（先頭 3 つは メイン以外（サブ・null）/ メインだけ / 両方）
         private readonly List<(MonitorTargetMode Mode, string? Path)> _targetMonitorItems = new();
 
         private void LoadTargetMonitorList()
@@ -144,7 +144,7 @@ namespace SubMonitorSleeper.Views
         }
 
         /// <summary>
-        /// テスト消灯カードの説明欄に、今の対象（「自動」なら実際に選ばれる 1 枚、「両方」なら 2 枚）を出す。
+        /// テスト消灯カードの説明欄に、今の対象（「メイン以外」なら実際に選ばれる 1 枚、「両方」なら 2 枚）を出す。
         /// 見つからないモニターは「見つかりません」と出す。
         /// </summary>
         private void RefreshTargetMonitorText()
@@ -158,11 +158,8 @@ namespace SubMonitorSleeper.Views
                 MonitorInfo? monitor = target.Resolve();
                 parts.Add(monitor == null
                     ? Strings.Get(target.Slot == MonitorSlot.Main ? "Settings_TargetMonitor_MainNotFound" : "Settings_TargetMonitor_SubNotFound")
-                    : Strings.Format(
-                        "Settings_TargetMonitor_SizeFormat",
-                        monitor.ShortDeviceName,
-                        monitor.Bounds.Width,
-                        monitor.Bounds.Height));
+                    // かっこ書き（解像度）は付けず、DISPLAYn だけを出す
+                    : monitor.ShortDeviceName);
             }
 
             TargetMonitorText.Text = Strings.Format(
@@ -344,8 +341,8 @@ namespace SubMonitorSleeper.Views
         private readonly List<int> _waitTimeValues = new();
 
         /// <summary>
-        /// 待ち時間の一覧を作る。先頭は「Windows の設定に従う（今の値）」で、今まで通りの動き。
-        /// 続いて AppConstants.AutoOffPresetSeconds の時間、末尾に「なし（自動消灯しない）」。
+        /// 待ち時間の一覧を作る。先頭は「Windows の設定に従う」で、今まで通りの動き。
+        /// 続いて AppConstants.AutoOffPresetSeconds の時間、末尾に「なし」（自動消灯しない）。
         /// </summary>
         private void LoadWaitTimeList()
         {
@@ -355,12 +352,8 @@ namespace SubMonitorSleeper.Views
             WaitTimeComboBox.Items.Clear();
             _waitTimeValues.Clear();
 
-            // 先頭: Windows の「画面をオフにする」時間の今の値も添えて、選ぶと何分になるか分かるようにする
-            PowerTimeout timeout = _state.SubMonitor.GetCurrentTimeout();
-            string follow = timeout.Seconds == 0
-                ? Strings.Get("Settings_WaitTime_FollowNone")
-                : Strings.Format(timeout.IsAcPower ? "Settings_WaitTime_FollowAc" : "Settings_WaitTime_FollowDc", FormatDuration(timeout.Seconds));
-            AddWaitTimeItem(follow, AppConstants.AutoOffFollowWindows);
+            // 先頭: Windows の「画面をオフにする」時間に従う（今まで通り）。かっこ書きで今の値や AC 電源などは添えない
+            AddWaitTimeItem(Strings.Get("Settings_WaitTime_Follow"), AppConstants.AutoOffFollowWindows);
 
             foreach (int seconds in AppConstants.AutoOffPresetSeconds)
                 AddWaitTimeItem(FormatDuration((uint)seconds), seconds);

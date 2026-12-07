@@ -13,7 +13,7 @@
 
                 <TextBlock x:Uid="Settings_SectionMonitor" Style="{StaticResource SettingsSectionHeaderFirstStyle}" />
 
-                <!-- 対象モニター: 「自動（メイン以外）」「メインだけ」「メインとサブの両方」、続いて接続中のモニター -->
+                <!-- 対象モニター: 「メイン以外」「メインだけ」「メインとサブの両方」、続いて接続中のモニター -->
                 <controls:SettingsCard>
                     <controls:SettingsCard.Header>
                         <TextBlock x:Uid="Settings_TargetMonitor" Style="{StaticResource CardHeaderTextStyle}" />
@@ -51,7 +51,7 @@
                             LostFocus="HotkeyButton_LostFocus" />
                 </controls:SettingsCard>
 
-                <!-- 待ち時間: 先頭は「Windows の設定に従う（今の値）」、続いて固定の時間、末尾に「なし」 -->
+                <!-- 待ち時間: 先頭は「Windows の設定に従う」、続いて固定の時間、末尾に「なし」 -->
                 <controls:SettingsCard>
                     <controls:SettingsCard.Header>
                         <TextBlock x:Uid="Settings_WaitTime" Style="{StaticResource CardHeaderTextStyle}" />

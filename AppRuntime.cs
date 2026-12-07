@@ -1,4 +1,4 @@
-// v1.2.0
+// v1.2.1
 
 using System;
 using System.Collections.Generic;
@@ -641,8 +641,6 @@ namespace SubMonitorSleeper
             _settings.PowerOffValue = value;
             _settings.Save();
         }
-
-        public PowerTimeout GetCurrentTimeout() => PowerTimeoutReader.Read();
 
         public bool IsHotkeyRegistered => _hotkey?.IsRegistered == true;
 
