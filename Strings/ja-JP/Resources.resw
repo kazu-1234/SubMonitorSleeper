@@ -265,12 +265,6 @@
   <data name="Settings_TestOffButton.Content" xml:space="preserve">
     <value>実行</value>
   </data>
-  <data name="Settings_TargetMonitor_Format" xml:space="preserve">
-    <value>対象: {0}（{1} × {2}）</value>
-  </data>
-  <data name="Settings_TargetMonitor_NotFound" xml:space="preserve">
-    <value>対象: サブモニターが見つかりません</value>
-  </data>
   <data name="Tray_TurnOffNow" xml:space="preserve">
     <value>今すぐ消す</value>
   </data>
@@ -361,12 +355,6 @@
   <data name="Settings_WaitTime_Seconds" xml:space="preserve">
     <value>{0} 秒</value>
   </data>
-  <data name="Settings_WaitTime_Ac" xml:space="preserve">
-    <value>{0}（AC 電源）</value>
-  </data>
-  <data name="Settings_WaitTime_Dc" xml:space="preserve">
-    <value>{0}（バッテリー）</value>
-  </data>
   <data name="Tray_Pause" xml:space="preserve">
     <value>一時停止</value>
   </data>
@@ -378,5 +366,38 @@
   </data>
   <data name="Ddc_AutoPaused" xml:space="preserve">
     <value>自動消灯を一時停止しました</value>
+  </data>
+  <data name="Settings_TargetMonitor_MainOnly" xml:space="preserve">
+    <value>メインだけ</value>
+  </data>
+  <data name="Settings_TargetMonitor_Both" xml:space="preserve">
+    <value>メインとサブの両方</value>
+  </data>
+  <data name="Settings_TargetMonitor_ListFormat" xml:space="preserve">
+    <value>対象: {0}</value>
+  </data>
+  <data name="Settings_TargetMonitor_SizeFormat" xml:space="preserve">
+    <value>{0}（{1} × {2}）</value>
+  </data>
+  <data name="Settings_TargetMonitor_Separator" xml:space="preserve">
+    <value>、</value>
+  </data>
+  <data name="Settings_TargetMonitor_SubNotFound" xml:space="preserve">
+    <value>サブモニターが見つかりません</value>
+  </data>
+  <data name="Settings_TargetMonitor_MainNotFound" xml:space="preserve">
+    <value>メインモニターが見つかりません</value>
+  </data>
+  <data name="Settings_WaitTime_FollowAc" xml:space="preserve">
+    <value>Windows の設定に従う（{0}・AC 電源）</value>
+  </data>
+  <data name="Settings_WaitTime_FollowDc" xml:space="preserve">
+    <value>Windows の設定に従う（{0}・バッテリー）</value>
+  </data>
+  <data name="Settings_WaitTime_FollowNone" xml:space="preserve">
+    <value>Windows の設定に従う（なし）</value>
+  </data>
+  <data name="Ddc_MainMonitorNotFound" xml:space="preserve">
+    <value>メインモニターが見つかりません</value>
   </data>
 </root>

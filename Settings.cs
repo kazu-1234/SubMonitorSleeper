@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using SubMonitorSleeper.Services;
 using WinUiShared;
 
 namespace SubMonitorSleeper
@@ -16,6 +17,17 @@ namespace SubMonitorSleeper
         /// </summary>
         public string? TargetMonitorDevicePath { get; set; }
 
+        /// <summary>
+        /// 消す対象の範囲（Sub = サブだけ＝今まで通り / Main = メインだけ / Both = メインとサブの両方）。
+        /// Sub のときだけ <see cref="TargetMonitorDevicePath"/> を使う。Both のサブは「自動（メイン以外の先頭）」。
+        /// </summary>
+        public MonitorTargetMode TargetMode { get; set; } = MonitorTargetMode.Sub;
+
+        /// <summary>
+        /// 自動で消すまでの待ち時間（秒）。-1 = Windows の「画面をオフにする」時間に従う（今まで通り）、0 = 自動で消さない。
+        /// </summary>
+        public int AutoOffSeconds { get; set; } = AppConstants.AutoOffFollowWindows;
+
         /// <summary>点灯・消灯を切り替えるホットキーの修飾キー（AppConstants.ModControl などの組み合わせ）。</summary>
         public uint HotkeyModifiers { get; set; } = AppConstants.DefaultHotkeyModifiers;
 
@@ -31,6 +43,9 @@ namespace SubMonitorSleeper
         /// 次回起動時にこれを見て点灯へ戻すため、消灯の命令を出す前に true で保存しておく。
         /// </summary>
         public bool SubTurnedOffByApp { get; set; }
+
+        /// <summary>メインについての <see cref="SubTurnedOffByApp"/>（このアプリがメインを消したまま、まだ点灯に戻していないか）。</summary>
+        public bool MainTurnedOffByApp { get; set; }
 
         /// <summary>読み込み。ファイルが無い・壊れているときは既定値（壊れていれば 1 つ前の保存版で救済）。</summary>
         public static Settings Load() =>

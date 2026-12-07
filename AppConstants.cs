@@ -70,6 +70,18 @@ namespace SubMonitorSleeper
         /// <summary>手動点灯（トレイ・ホットキー・カーソル進入・ウィンドウ出現）の後、自動消灯しない秒数。</summary>
         public const int ManualOnGraceSeconds = 60;
 
+        /// <summary>待ち時間の設定値「Windows の設定に従う」（settings.json の AutoOffSeconds = -1）。</summary>
+        public const int AutoOffFollowWindows = -1;
+
+        /// <summary>
+        /// 設定画面の待ち時間の一覧（秒）。先頭に「Windows の設定に従う」、末尾に「なし（0）」が付く。
+        /// Windows の「画面をオフにする」の選択肢に近い並びにしてある。
+        /// </summary>
+        public static readonly int[] AutoOffPresetSeconds =
+        {
+            60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 7200
+        };
+
         /// <summary>Windows の「画面をオフにする」時間を読み直す間隔（秒）。設定変更・AC/バッテリー切替への追従用。</summary>
         public const int PowerTimeoutRefreshSeconds = 30;
 

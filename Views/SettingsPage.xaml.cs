@@ -22,9 +22,10 @@ namespace SubMonitorSleeper.Views
         public SettingsPage()
         {
             InitializeComponent();
-            // 設定画面の ComboBox は 3 つとも同じ見た目（右寄せ・選択中の文字に合わせた幅・同じ余白）にそろえる
+            // 設定画面の ComboBox はすべて同じ見た目（右寄せ・選択中の文字に合わせた幅・同じ余白）にそろえる
             CompactComboBoxHelper.AttachFitToSelectedText(TargetMonitorComboBox);
             CompactComboBoxHelper.AttachFitToSelectedText(PowerOffValueComboBox);
+            CompactComboBoxHelper.AttachFitToSelectedText(WaitTimeComboBox);
             _theme = new ThemeComboBoxBinder(
                 ThemeComboBox,
                 get: () => _state?.Settings.ThemePreference ?? AppThemePreference.System,
@@ -59,7 +60,7 @@ namespace SubMonitorSleeper.Views
             LoadTargetMonitorList();
             LoadPowerOffValueList();
             ShowCurrentHotkey();
-            RefreshWaitTimeText();
+            LoadWaitTimeList();
             RefreshTargetMonitorText();
 
             // ページを開き直したときにテスト中なら、ボタンを押せない状態に合わせる
@@ -77,8 +78,8 @@ namespace SubMonitorSleeper.Views
 
         // ───────── 対象モニター ─────────
 
-        // ComboBox の各項目に対応する固定 ID（先頭の null は「自動」）
-        private readonly List<string?> _targetMonitorPaths = new();
+        // ComboBox の各項目に対応する「範囲」と固定 ID（先頭 3 つは 自動（サブ, null）/ メインだけ / 両方）
+        private readonly List<(MonitorTargetMode Mode, string? Path)> _targetMonitorItems = new();
 
         private void LoadTargetMonitorList()
         {
@@ -86,10 +87,14 @@ namespace SubMonitorSleeper.Views
                 return;
 
             TargetMonitorComboBox.Items.Clear();
-            _targetMonitorPaths.Clear();
+            _targetMonitorItems.Clear();
 
             TargetMonitorComboBox.Items.Add(Strings.Get("Settings_TargetMonitor_Auto"));
-            _targetMonitorPaths.Add(null);
+            _targetMonitorItems.Add((MonitorTargetMode.Sub, null));
+            TargetMonitorComboBox.Items.Add(Strings.Get("Settings_TargetMonitor_MainOnly"));
+            _targetMonitorItems.Add((MonitorTargetMode.Main, null));
+            TargetMonitorComboBox.Items.Add(Strings.Get("Settings_TargetMonitor_Both"));
+            _targetMonitorItems.Add((MonitorTargetMode.Both, null));
 
             foreach (MonitorInfo monitor in _state.SubMonitor.GetMonitors())
             {
@@ -101,17 +106,24 @@ namespace SubMonitorSleeper.Views
                     name += Strings.Get("Settings_TargetMonitor_PrimarySuffix");
 
                 TargetMonitorComboBox.Items.Add(name);
-                _targetMonitorPaths.Add(monitor.DevicePath);
+                _targetMonitorItems.Add((MonitorTargetMode.Sub, monitor.DevicePath));
             }
 
+            MonitorTargetMode mode = _state.Settings.TargetMode;
             string? saved = _state.Settings.TargetMonitorDevicePath;
-            int index = _targetMonitorPaths.FindIndex(p => string.Equals(p, saved, StringComparison.OrdinalIgnoreCase));
+            int index = mode switch
+            {
+                MonitorTargetMode.Main => _targetMonitorItems.FindIndex(i => i.Mode == MonitorTargetMode.Main),
+                MonitorTargetMode.Both => _targetMonitorItems.FindIndex(i => i.Mode == MonitorTargetMode.Both),
+                _ => _targetMonitorItems.FindIndex(i =>
+                    i.Mode == MonitorTargetMode.Sub && string.Equals(i.Path, saved, StringComparison.OrdinalIgnoreCase))
+            };
             if (index < 0)
             {
                 // 保存してあるモニターが今つながっていない。勝手に選び直さず、「未接続」として選んだままにする
                 TargetMonitorComboBox.Items.Add(Strings.Get("Settings_TargetMonitor_Disconnected"));
-                _targetMonitorPaths.Add(saved);
-                index = _targetMonitorPaths.Count - 1;
+                _targetMonitorItems.Add((MonitorTargetMode.Sub, saved));
+                index = _targetMonitorItems.Count - 1;
             }
 
             TargetMonitorComboBox.SelectedIndex = index;
@@ -123,25 +135,39 @@ namespace SubMonitorSleeper.Views
                 return;
 
             int index = TargetMonitorComboBox.SelectedIndex;
-            if (index < 0 || index >= _targetMonitorPaths.Count)
+            if (index < 0 || index >= _targetMonitorItems.Count)
                 return;
 
-            _state.SubMonitor.SetTargetMonitor(_targetMonitorPaths[index]);
+            (MonitorTargetMode mode, string? path) = _targetMonitorItems[index];
+            _state.SubMonitor.SetTargetMonitor(mode, path);
             RefreshTargetMonitorText();
         }
 
-        /// <summary>テスト消灯カードの説明欄に、今の対象（「自動」なら実際に選ばれる 1 枚）を出す。</summary>
+        /// <summary>
+        /// テスト消灯カードの説明欄に、今の対象（「自動」なら実際に選ばれる 1 枚、「両方」なら 2 枚）を出す。
+        /// 見つからないモニターは「見つかりません」と出す。
+        /// </summary>
         private void RefreshTargetMonitorText()
         {
-            MonitorInfo? target = MonitorEnumerator.Resolve(_state?.Settings.TargetMonitorDevicePath);
+            if (_state?.SubMonitor == null)
+                return;
 
-            TargetMonitorText.Text = target == null
-                ? Strings.Get("Settings_TargetMonitor_NotFound")
-                : Strings.Format(
-                    "Settings_TargetMonitor_Format",
-                    target.ShortDeviceName,
-                    target.Bounds.Width,
-                    target.Bounds.Height);
+            var parts = new List<string>();
+            foreach (MonitorTarget target in _state.SubMonitor.GetActiveTargets())
+            {
+                MonitorInfo? monitor = target.Resolve();
+                parts.Add(monitor == null
+                    ? Strings.Get(target.Slot == MonitorSlot.Main ? "Settings_TargetMonitor_MainNotFound" : "Settings_TargetMonitor_SubNotFound")
+                    : Strings.Format(
+                        "Settings_TargetMonitor_SizeFormat",
+                        monitor.ShortDeviceName,
+                        monitor.Bounds.Width,
+                        monitor.Bounds.Height));
+            }
+
+            TargetMonitorText.Text = Strings.Format(
+                "Settings_TargetMonitor_ListFormat",
+                string.Join(Strings.Get("Settings_TargetMonitor_Separator"), parts));
         }
 
         // ───────── 消灯時の D6 値 ─────────
@@ -314,27 +340,66 @@ namespace SubMonitorSleeper.Views
 
         // ───────── 待ち時間 ─────────
 
-        /// <summary>Windows の「画面をオフにする」時間を表示する（例: 10 分（AC 電源）/ なし（自動消灯しない））。</summary>
-        private void RefreshWaitTimeText()
+        // ComboBox の各項目に対応する秒数（-1 = Windows の設定に従う、0 = なし）
+        private readonly List<int> _waitTimeValues = new();
+
+        /// <summary>
+        /// 待ち時間の一覧を作る。先頭は「Windows の設定に従う（今の値）」で、今まで通りの動き。
+        /// 続いて AppConstants.AutoOffPresetSeconds の時間、末尾に「なし（自動消灯しない）」。
+        /// </summary>
+        private void LoadWaitTimeList()
         {
             if (_state?.SubMonitor == null)
                 return;
 
+            WaitTimeComboBox.Items.Clear();
+            _waitTimeValues.Clear();
+
+            // 先頭: Windows の「画面をオフにする」時間の今の値も添えて、選ぶと何分になるか分かるようにする
             PowerTimeout timeout = _state.SubMonitor.GetCurrentTimeout();
-            if (timeout.Seconds == 0)
+            string follow = timeout.Seconds == 0
+                ? Strings.Get("Settings_WaitTime_FollowNone")
+                : Strings.Format(timeout.IsAcPower ? "Settings_WaitTime_FollowAc" : "Settings_WaitTime_FollowDc", FormatDuration(timeout.Seconds));
+            AddWaitTimeItem(follow, AppConstants.AutoOffFollowWindows);
+
+            foreach (int seconds in AppConstants.AutoOffPresetSeconds)
+                AddWaitTimeItem(FormatDuration((uint)seconds), seconds);
+
+            AddWaitTimeItem(Strings.Get("Settings_WaitTime_None"), 0);
+
+            int saved = _state.Settings.AutoOffSeconds < 0 ? AppConstants.AutoOffFollowWindows : _state.Settings.AutoOffSeconds;
+            int index = _waitTimeValues.IndexOf(saved);
+            if (index < 0)
             {
-                WaitTimeText.Text = Strings.Get("Settings_WaitTime_None");
-                return;
+                // settings.json を手で書き換えて一覧に無い秒数になっている。勝手に変えず、その値の項目を足して選ぶ
+                AddWaitTimeItem(FormatDuration((uint)saved), saved);
+                index = _waitTimeValues.Count - 1;
             }
 
-            // 割り切れる最大の単位で出す（Windows の設定画面と同じ見え方にするため）
-            uint s = timeout.Seconds;
-            string amount = s % 3600 == 0 ? Strings.Format("Settings_WaitTime_Hours", s / 3600)
-                : s % 60 == 0 ? Strings.Format("Settings_WaitTime_Minutes", s / 60)
-                : Strings.Format("Settings_WaitTime_Seconds", s);
+            WaitTimeComboBox.SelectedIndex = index;
 
-            WaitTimeText.Text = Strings.Format(timeout.IsAcPower ? "Settings_WaitTime_Ac" : "Settings_WaitTime_Dc", amount);
+            void AddWaitTimeItem(string text, int seconds)
+            {
+                WaitTimeComboBox.Items.Add(text);
+                _waitTimeValues.Add(seconds);
+            }
         }
+
+        private void WaitTimeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isInitializing || _state?.SubMonitor == null)
+                return;
+
+            int index = WaitTimeComboBox.SelectedIndex;
+            if (index >= 0 && index < _waitTimeValues.Count)
+                _state.SubMonitor.SetAutoOffSeconds(_waitTimeValues[index]);
+        }
+
+        /// <summary>秒数を、割り切れる最大の単位で出す（Windows の設定画面と同じ見え方にするため。例: 10 分 / 1 時間）。</summary>
+        private static string FormatDuration(uint s) =>
+            s % 3600 == 0 ? Strings.Format("Settings_WaitTime_Hours", s / 3600)
+            : s % 60 == 0 ? Strings.Format("Settings_WaitTime_Minutes", s / 60)
+            : Strings.Format("Settings_WaitTime_Seconds", s);
 
         // ───────── テスト消灯 ─────────
 

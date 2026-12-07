@@ -179,6 +179,14 @@ namespace SubMonitorSleeper.Native
 
         public const int ERROR_CLASS_ALREADY_EXISTS = 1410;
 
+        // ───────── user32: シャットダウン・サインアウトの通知（SessionEndWatcher） ─────────
+
+        /// <summary>シャットダウン・再起動・サインアウトの前に「終了してよいか」を聞かれる。</summary>
+        public const uint WM_QUERYENDSESSION = 0x0011;
+
+        /// <summary>終了が決まった（wParam = TRUE）か、取り消された（wParam = FALSE）かの知らせ。</summary>
+        public const uint WM_ENDSESSION = 0x0016;
+
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         public delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 

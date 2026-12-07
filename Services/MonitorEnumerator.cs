@@ -25,6 +25,46 @@ namespace SubMonitorSleeper.Services
     }
 
     /// <summary>
+    /// 消灯・点灯する「枠」。サブとメインはそれぞれ別に判定し、別々に消えている状態を持つ。
+    /// 値は配列の添字にも使うので 0 から連番にしておく。
+    /// </summary>
+    public enum MonitorSlot
+    {
+        /// <summary>サブ（設定の対象モニター。既定は「自動＝メイン以外の先頭」）。</summary>
+        Sub = 0,
+
+        /// <summary>メイン（Windows の「メインディスプレイ」）。</summary>
+        Main = 1
+    }
+
+    /// <summary>設定画面で選ぶ、消す対象の範囲。settings.json には数値で保存される（並びを変えない）。</summary>
+    public enum MonitorTargetMode
+    {
+        /// <summary>サブだけ（今まで通り）。</summary>
+        Sub = 0,
+
+        /// <summary>メインだけ。</summary>
+        Main = 1,
+
+        /// <summary>メインとサブの両方（それぞれ別に判定する）。</summary>
+        Both = 2
+    }
+
+    /// <summary>
+    /// 命令を送る相手の指定。HMONITOR は構成変更で変わるので、送る直前に <see cref="Resolve"/> で探し直す。
+    /// </summary>
+    /// <param name="Slot">サブかメインか。</param>
+    /// <param name="DevicePath">サブのときの固定 ID（null なら自動＝メイン以外の先頭）。メインのときは使わない。</param>
+    public readonly record struct MonitorTarget(MonitorSlot Slot, string? DevicePath)
+    {
+        /// <summary>今つながっているモニターから相手を探す。見つからなければ null（勝手に別のモニターを消さない）。</summary>
+        public MonitorInfo? Resolve() =>
+            Slot == MonitorSlot.Main
+                ? MonitorEnumerator.GetMonitors().Find(m => m.IsPrimary)
+                : MonitorEnumerator.Resolve(DevicePath);
+    }
+
+    /// <summary>
     /// 接続中のモニターを列挙し、設定に保存した固定 ID（DevicePath）から対象モニターを探す。
     /// HMONITOR や \\.\DISPLAYn は構成変更で変わるため、毎回列挙し直して使う（覚えておかない）。
     /// </summary>

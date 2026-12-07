@@ -20,8 +20,16 @@ namespace SubMonitorSleeper
         /// <summary>接続中のモニター一覧。</summary>
         IReadOnlyList<MonitorInfo> GetMonitors();
 
-        /// <summary>対象モニターを変える（null = 自動）。消灯中なら先に旧対象を点灯に戻す。</summary>
-        void SetTargetMonitor(string? devicePath);
+        /// <summary>
+        /// 対象を変える。mode が Sub のときだけ devicePath を使う（null = 自動）。消灯中なら先に旧対象を点灯に戻す。
+        /// </summary>
+        void SetTargetMonitor(MonitorTargetMode mode, string? devicePath);
+
+        /// <summary>今の設定で消灯・点灯する相手（サブだけ / メインだけ / 両方）。表示用。</summary>
+        IReadOnlyList<MonitorTarget> GetActiveTargets();
+
+        /// <summary>自動で消すまでの待ち時間を変える（-1 = Windows の設定に従う、0 = 自動で消さない、それ以外は秒）。</summary>
+        void SetAutoOffSeconds(int seconds);
 
         /// <summary>消灯時の D6 値（4 / 5）を変える。</summary>
         void SetPowerOffValue(uint value);

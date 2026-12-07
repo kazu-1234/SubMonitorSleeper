@@ -265,12 +265,6 @@
   <data name="Settings_TestOffButton.Content" xml:space="preserve">
     <value>Run</value>
   </data>
-  <data name="Settings_TargetMonitor_Format" xml:space="preserve">
-    <value>Target: {0} ({1} × {2})</value>
-  </data>
-  <data name="Settings_TargetMonitor_NotFound" xml:space="preserve">
-    <value>Target: secondary monitor not found</value>
-  </data>
   <data name="Tray_TurnOffNow" xml:space="preserve">
     <value>Turn off now</value>
   </data>
@@ -361,12 +355,6 @@
   <data name="Settings_WaitTime_Seconds" xml:space="preserve">
     <value>{0} s</value>
   </data>
-  <data name="Settings_WaitTime_Ac" xml:space="preserve">
-    <value>{0} (AC power)</value>
-  </data>
-  <data name="Settings_WaitTime_Dc" xml:space="preserve">
-    <value>{0} (battery)</value>
-  </data>
   <data name="Tray_Pause" xml:space="preserve">
     <value>Pause</value>
   </data>
@@ -378,5 +366,38 @@
   </data>
   <data name="Ddc_AutoPaused" xml:space="preserve">
     <value>Automatic turn-off has been paused</value>
+  </data>
+  <data name="Settings_TargetMonitor_MainOnly" xml:space="preserve">
+    <value>Primary only</value>
+  </data>
+  <data name="Settings_TargetMonitor_Both" xml:space="preserve">
+    <value>Primary and secondary</value>
+  </data>
+  <data name="Settings_TargetMonitor_ListFormat" xml:space="preserve">
+    <value>Target: {0}</value>
+  </data>
+  <data name="Settings_TargetMonitor_SizeFormat" xml:space="preserve">
+    <value>{0} ({1} × {2})</value>
+  </data>
+  <data name="Settings_TargetMonitor_Separator" xml:space="preserve">
+    <value>, </value>
+  </data>
+  <data name="Settings_TargetMonitor_SubNotFound" xml:space="preserve">
+    <value>secondary monitor not found</value>
+  </data>
+  <data name="Settings_TargetMonitor_MainNotFound" xml:space="preserve">
+    <value>primary monitor not found</value>
+  </data>
+  <data name="Settings_WaitTime_FollowAc" xml:space="preserve">
+    <value>Follow Windows ({0}, AC power)</value>
+  </data>
+  <data name="Settings_WaitTime_FollowDc" xml:space="preserve">
+    <value>Follow Windows ({0}, battery)</value>
+  </data>
+  <data name="Settings_WaitTime_FollowNone" xml:space="preserve">
+    <value>Follow Windows (none)</value>
+  </data>
+  <data name="Ddc_MainMonitorNotFound" xml:space="preserve">
+    <value>Primary monitor not found</value>
   </data>
 </root>

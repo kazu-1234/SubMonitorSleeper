@@ -1,7 +1,8 @@
-// v1.1.1
+// v1.2.0
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -13,13 +14,35 @@ namespace SubMonitorSleeper
     /// <summary>
     /// プロセス寿命を管理する常駐オブジェクト。共通処理（二重起動・トレイ・復帰監視・終了の一本化）は
     /// WinUiShared.AppRuntimeBase にあり、ここにはこのアプリ固有の部分だけを書く。
-    /// 固有部分: サブモニターの D6 消灯・点灯、自動判定（IdleMonitor）、ホットキー、
-    /// トレイの「今すぐ消す / 今すぐ点ける / 一時停止」、終了・クラッシュ・スリープ復帰・ロック解除時の点灯への復旧。
+    /// 固有部分: モニター（サブ / メイン / 両方）の D6 消灯・点灯、自動判定（IdleMonitor）、ホットキー、
+    /// トレイの「今すぐ消す / 今すぐ点ける / 一時停止」、終了・シャットダウン・クラッシュ・スリープ復帰・ロック解除時の点灯への復旧。
     /// </summary>
     public sealed class AppRuntime : AppRuntimeBase, ISubMonitorControl
     {
         /// <summary>起動時のホットキー登録失敗を通知するまでの待ち時間（トレイと「常駐準備完了」通知が出た後にする）。</summary>
         private const int StartupHotkeyFailureNoticeDelayMs = 7000;
+
+        /// <summary>全部の枠（起動時の復旧・終了時の点灯は、今の対象に関係なく消したままの枠をすべて戻す）。</summary>
+        private static readonly MonitorSlot[] AllSlots = { MonitorSlot.Sub, MonitorSlot.Main };
+
+        /// <summary>
+        /// 枠（サブ / メイン）ごとの、保存しない状態。「消したまま」かどうか自体は、強制終了後の復旧に使うので
+        /// Settings（SubTurnedOffByApp / MainTurnedOffByApp）に保存している。
+        /// </summary>
+        private sealed class SlotState
+        {
+            /// <summary>今消えている理由（None = 点灯中）。</summary>
+            public SubOffKind OffKind = SubOffKind.None;
+
+            /// <summary>点灯の命令を送っている最中か（判定ループが 0.5 秒ごとに同じ点灯を頼んでくるのを 1 回にまとめる）。</summary>
+            public bool WakeInFlight;
+
+            /// <summary>最後に消灯命令を出した時刻（UTC）。復帰時の点灯をするかどうかの判断に使う。</summary>
+            public DateTime LastOffCommandUtc = DateTime.MinValue;
+
+            /// <summary>この時刻（Environment.TickCount64）までは自動消灯しない（手動点灯後の猶予）。</summary>
+            public long AutoOffSuppressedUntilTick;
+        }
 
         private readonly Settings _settings;
         private readonly AppState _appState;
@@ -28,30 +51,28 @@ namespace SubMonitorSleeper
         // 消灯・点灯の状態は UI スレッド・DDC 用スレッド・判定ループの 3 か所から触るので、このロックで守る
         private readonly object _stateGate = new();
 
+        // MonitorSlot の値を添字にする（0 = サブ、1 = メイン）
+        private readonly SlotState[] _slots = { new(), new() };
+
         // DDC 命令を「頼まれた順」に 1 本ずつ流すための鎖。Task.Run を個別に投げると実行順が入れ替わり、
         // 「消す → すぐ点ける」が「点ける → 消す」になってしまうことがあるため、前の命令の後ろにつなぐ
         private Task _ddcChain = Task.CompletedTask;
 
         private IdleMonitor? _idleMonitor;
         private HotkeyService? _hotkey;
+        private SessionEndWatcher? _sessionEndWatcher;
+
+        /// <summary>
+        /// シャットダウン・サインアウトが始まったか。true の間は消灯命令を出さない
+        /// （終了の直前に点灯へ戻した後で、判定ループや待ち行列の消灯が走って消えたまま残るのを防ぐ）。
+        /// </summary>
+        private volatile bool _sessionEnding;
 
         /// <summary>設定画面でキー入力を受け付けている最中か（この間は登録の取り直しをしない）。UI スレッドだけで触る。</summary>
         private bool _hotkeyCapturing;
 
-        /// <summary>今サブが消えている理由（None = 点灯中）。保存はしない（起動時の復旧は SubTurnedOffByApp で行う）。</summary>
-        private SubOffKind _offKind = SubOffKind.None;
-
         /// <summary>自動消灯の一時停止（トレイ、または D6 失敗）。保存しないので再起動で解除される。</summary>
         private bool _autoPaused;
-
-        /// <summary>この時刻（Environment.TickCount64）までは自動消灯しない（手動点灯後の猶予）。</summary>
-        private long _autoOffSuppressedUntilTick;
-
-        /// <summary>点灯の命令を送っている最中か（判定ループが 0.5 秒ごとに同じ点灯を頼んでくるのを 1 回にまとめる）。</summary>
-        private bool _wakeInFlight;
-
-        /// <summary>最後に消灯命令を出した時刻（UTC）。復帰時の点灯をするかどうかの判断に使う。</summary>
-        private DateTime _lastOffCommandUtc = DateTime.MinValue;
 
         /// <summary>今の「復帰ひとまとまり」が始まった時刻と、最後に復帰コールバックが来た時刻（UTC）。</summary>
         private DateTime _resumeBurstStartUtc = DateTime.MinValue;
@@ -80,21 +101,64 @@ namespace SubMonitorSleeper
 
         protected override Window CreateMainWindow() => new MainWindow(this);
 
+        // ───────── 枠（サブ / メイン）の状態 ─────────
+
+        private SlotState Slot(MonitorSlot slot) => _slots[(int)slot];
+
+        /// <summary>その枠をこのアプリが消したままか（保存している値）。_stateGate の中で呼ぶ。</summary>
+        private bool IsTurnedOff(MonitorSlot slot) =>
+            slot == MonitorSlot.Main ? _settings.MainTurnedOffByApp : _settings.SubTurnedOffByApp;
+
+        /// <summary>「消したまま」の記録を書き換える（保存は呼び出し側）。_stateGate の中で呼ぶ。</summary>
+        private void SetTurnedOff(MonitorSlot slot, bool value)
+        {
+            if (slot == MonitorSlot.Main)
+                _settings.MainTurnedOffByApp = value;
+            else
+                _settings.SubTurnedOffByApp = value;
+        }
+
+        /// <summary>設定の対象範囲。手で settings.json を書き換えて変な値が入っていたら「サブだけ」にする。_stateGate の中で呼ぶ。</summary>
+        private MonitorTargetMode GetTargetMode() =>
+            Enum.IsDefined(_settings.TargetMode) ? _settings.TargetMode : MonitorTargetMode.Sub;
+
+        /// <summary>今の設定で判定・消灯する枠。_stateGate の中で呼ぶ。</summary>
+        private MonitorSlot[] GetActiveSlots() => GetTargetMode() switch
+        {
+            MonitorTargetMode.Main => new[] { MonitorSlot.Main },
+            MonitorTargetMode.Both => new[] { MonitorSlot.Sub, MonitorSlot.Main },
+            _ => new[] { MonitorSlot.Sub }
+        };
+
+        /// <summary>
+        /// 枠の送り先。サブは「サブだけ」のとき設定の対象モニター、「両方」のときは自動（メイン以外の先頭）。
+        /// _stateGate の中で呼ぶ。
+        /// </summary>
+        private MonitorTarget GetTarget(MonitorSlot slot)
+        {
+            if (slot == MonitorSlot.Main)
+                return new MonitorTarget(MonitorSlot.Main, null);
+
+            string? path = GetTargetMode() == MonitorTargetMode.Sub ? _settings.TargetMonitorDevicePath : null;
+            return new MonitorTarget(MonitorSlot.Sub, path);
+        }
+
         // ───────── 起動・復帰 ─────────
 
         protected override void OnStartCore()
         {
             // 起動直後も「復帰」と同じ経路（OnResumeApplyCore）を通す。
-            // 前回が強制終了でサブが消えたまま（SubTurnedOffByApp = true）なら、ここで点灯に戻る
+            // 前回が強制終了でサブ・メインが消えたまま（〜TurnedOffByApp = true）なら、ここで点灯に戻る
             ResumeCoordinator?.BeginStartupPeriod();
 
             StartHotkey();
+            StartSessionEndWatcher();
 
             // 判定ループのコールバックはバックグラウンドスレッドから来るので、UI スレッドに積んでから処理する
             _idleMonitor = new IdleMonitor(
                 GetIdleContext,
-                () => UiDispatcher.TryEnqueue(OnAutoOffRequested),
-                reason => UiDispatcher.TryEnqueue(() => OnWakeRequested(reason)));
+                slot => UiDispatcher.TryEnqueue(() => OnAutoOffRequested(slot)),
+                (slot, reason) => UiDispatcher.TryEnqueue(() => OnWakeRequested(slot, reason)));
         }
 
         /// <summary>
@@ -111,7 +175,7 @@ namespace SubMonitorSleeper
 
         /// <summary>
         /// スリープ復帰・画面復帰・ロック解除・起動直後に呼ばれる（即時 + 800〜90000 ms の遅延で何度も来る）。
-        /// アプリが消灯したままのサブがあれば点灯に戻す。
+        /// アプリが消灯したままの枠があれば点灯に戻す。
         /// </summary>
         protected override void OnResumeApplyCore()
         {
@@ -122,6 +186,7 @@ namespace SubMonitorSleeper
             RetryHotkeyRegistration();
 
             DateTime now = DateTime.UtcNow;
+            var toWake = new List<MonitorSlot>();
             lock (_stateGate)
             {
                 // 間隔が空いたら新しい復帰とみなし、ひとまとまりの開始時刻を更新する
@@ -129,20 +194,66 @@ namespace SubMonitorSleeper
                     _resumeBurstStartUtc = now;
                 _lastResumeApplyUtc = now;
 
-                if (!_settings.SubTurnedOffByApp)
-                    return;
+                foreach (MonitorSlot slot in AllSlots)
+                {
+                    if (!IsTurnedOff(slot))
+                        continue;
 
-                // 復帰したあとにユーザーが改めて消した → その意思を優先し、遅延再適用で点け直さない
-                if (_lastOffCommandUtc >= _resumeBurstStartUtc)
-                    return;
+                    DateTime lastOff = Slot(slot).LastOffCommandUtc;
 
-                // 消灯の直後に始まった「復帰」は、消灯で起きた画面構成の変更通知の可能性が高いので無視する
-                if (_resumeBurstStartUtc - _lastOffCommandUtc < TimeSpan.FromSeconds(AppConstants.ResumeIgnoreAfterOffSeconds))
-                    return;
+                    // 復帰したあとにユーザーが改めて消した → その意思を優先し、遅延再適用で点け直さない
+                    if (lastOff >= _resumeBurstStartUtc)
+                        continue;
+
+                    // 消灯の直後に始まった「復帰」は、消灯で起きた画面構成の変更通知の可能性が高いので無視する
+                    if (_resumeBurstStartUtc - lastOff < TimeSpan.FromSeconds(AppConstants.ResumeIgnoreAfterOffSeconds))
+                        continue;
+
+                    toWake.Add(slot);
+                }
             }
 
             // サブ未接続（ノート PC を外で使っているなど）は復帰のたびに通知すると煩わしいので黙る
-            _ = TurnOnCoreAsync("resume", notifyIfNotFound: false, isManual: false);
+            foreach (MonitorSlot slot in toWake)
+                _ = TurnOnCoreAsync("resume", slot, notifyIfNotFound: false, isManual: false);
+        }
+
+        // ───────── シャットダウン・サインアウト ─────────
+
+        private void StartSessionEndWatcher()
+        {
+            try
+            {
+                _sessionEndWatcher = new SessionEndWatcher();
+                _sessionEndWatcher.SessionEnding += OnSessionEnding;
+                _sessionEndWatcher.SessionEndCancelled += OnSessionEndCancelled;
+            }
+            catch (Exception ex)
+            {
+                // 作れなくても常駐の機能は動くので、記録だけして続ける
+                AppendLifetimeLog($"session-end-window-failed {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// シャットダウン・再起動・サインアウトの直前（UI スレッド・同期）。
+        /// Windows は終了時にこのアプリの終了処理（OnExitCore）を通さずプロセスを止めるので、ここで点灯に戻す。
+        /// 戻さないとモニター本体がスタンバイ（D6=4）のまま残り、次に PC を起動してもアプリが起動して
+        /// 点灯の命令を送るまで消えたままになる。
+        /// </summary>
+        private void OnSessionEnding()
+        {
+            _sessionEnding = true;
+            AppendLifetimeLog("session-ending");
+            RestoreAllSync("session-end");
+        }
+
+        /// <summary>終了が取り消された。消灯の禁止を解いて、止めていた間の時間で即消灯しないよう数え直す。</summary>
+        private void OnSessionEndCancelled()
+        {
+            _sessionEnding = false;
+            _idleMonitor?.ResetIdleCount();
+            AppendLifetimeLog("session-end-cancelled");
         }
 
         // ───────── 自動判定（IdleMonitor からの依頼。UI スレッド） ─────────
@@ -152,59 +263,68 @@ namespace SubMonitorSleeper
         {
             lock (_stateGate)
             {
-                // 強制終了後の起動直後など、理由が分からないまま消えている場合は「手動」扱い（ウィンドウ出現で点けない）
-                SubOffKind kind = _settings.SubTurnedOffByApp && _offKind == SubOffKind.None
-                    ? SubOffKind.Manual
-                    : _settings.SubTurnedOffByApp ? _offKind : SubOffKind.None;
+                var slots = new List<SlotContext>(2);
+                foreach (MonitorSlot slot in GetActiveSlots())
+                {
+                    SlotState state = Slot(slot);
 
-                return new IdleContext(_settings.TargetMonitorDevicePath, kind, _autoPaused, _autoOffSuppressedUntilTick);
+                    // 強制終了後の起動直後など、理由が分からないまま消えている場合は「手動」扱い（ウィンドウ出現で点けない）
+                    SubOffKind kind = !IsTurnedOff(slot) ? SubOffKind.None
+                        : state.OffKind == SubOffKind.None ? SubOffKind.Manual
+                        : state.OffKind;
+
+                    slots.Add(new SlotContext(slot, GetTarget(slot), kind, state.AutoOffSuppressedUntilTick));
+                }
+
+                return new IdleContext(slots, _autoPaused, _settings.AutoOffSeconds);
             }
         }
 
-        private void OnAutoOffRequested()
+        private void OnAutoOffRequested(MonitorSlot slot)
         {
             lock (_stateGate)
             {
-                // 判定から実行までの間に状況が変わっていたら（手動で消した・一時停止した）やめる
-                if (_settings.SubTurnedOffByApp || _autoPaused)
+                // 判定から実行までの間に状況が変わっていたら（手動で消した・一時停止した・対象から外した）やめる
+                if (IsTurnedOff(slot) || _autoPaused || !GetActiveSlots().Contains(slot))
                     return;
             }
 
-            AppendLifetimeLog("auto-off");
-            _ = TurnOffCoreAsync("auto", SubOffKind.Auto);
+            AppendLifetimeLog($"auto-off slot={slot}");
+            _ = TurnOffCoreAsync("auto", slot, SubOffKind.Auto);
         }
 
-        private void OnWakeRequested(WakeReason reason)
+        private void OnWakeRequested(MonitorSlot slot, WakeReason reason)
         {
             lock (_stateGate)
             {
-                if (!_settings.SubTurnedOffByApp || _wakeInFlight)
+                SlotState state = Slot(slot);
+                if (!IsTurnedOff(slot) || state.WakeInFlight)
                     return;
-                _wakeInFlight = true;
+                state.WakeInFlight = true;
             }
 
-            AppendLifetimeLog($"wake reason={reason}");
+            AppendLifetimeLog($"wake slot={slot} reason={reason}");
             _ = WakeAsync();
 
             async Task WakeAsync()
             {
                 try
                 {
-                    DdcResult result = await TurnOnCoreAsync(reason.ToString(), notifyIfNotFound: true, isManual: true);
+                    DdcResult result = await TurnOnCoreAsync(reason.ToString(), slot, notifyIfNotFound: true, isManual: true);
                     if (result != DdcResult.Success)
                     {
                         // 点けられなかったときに、ウィンドウがある限り 0.5 秒ごとに再送し続けないよう「手動で消した」扱いに変える
                         lock (_stateGate)
                         {
-                            if (_settings.SubTurnedOffByApp)
-                                _offKind = SubOffKind.Manual;
+                            if (IsTurnedOff(slot))
+                                Slot(slot).OffKind = SubOffKind.Manual;
                         }
                     }
                 }
                 finally
                 {
                     lock (_stateGate)
-                        _wakeInFlight = false;
+                        Slot(slot).WakeInFlight = false;
                 }
             }
         }
@@ -258,14 +378,17 @@ namespace SubMonitorSleeper
                 AppendLifetimeLog($"hotkey-registered-retry {HotkeyService.Format(_settings.HotkeyModifiers, _settings.HotkeyVirtualKey)}");
         }
 
-        /// <summary>ホットキー: 押すたびに切り替える（消灯中なら点灯、点灯中なら消灯）。UI スレッドで呼ばれる。</summary>
+        /// <summary>
+        /// ホットキー: 押すたびに切り替える（どれか 1 つでも消灯中なら全部点灯、全部点灯中なら対象を全部消灯）。
+        /// UI スレッドで呼ばれる。
+        /// </summary>
         private void OnHotkeyPressed()
         {
-            bool isOff;
+            bool anyOff;
             lock (_stateGate)
-                isOff = _settings.SubTurnedOffByApp;
+                anyOff = AllSlots.Any(IsTurnedOff);
 
-            if (isOff)
+            if (anyOff)
                 _ = TurnSubOnAsync();
             else
                 _ = TurnSubOffAsync();
@@ -273,14 +396,31 @@ namespace SubMonitorSleeper
 
         // ───────── 消灯・点灯（トレイ・ホットキー・設定画面から呼ぶ。UI スレッド） ─────────
 
-        /// <summary>サブを今すぐ消灯する（手動）。</summary>
-        public Task<DdcResult> TurnSubOffAsync() => TurnOffCoreAsync("manual", SubOffKind.Manual);
+        /// <summary>対象（サブ / メイン / 両方）を今すぐ消灯する（手動）。</summary>
+        public Task<DdcResult> TurnSubOffAsync()
+        {
+            MonitorSlot[] slots;
+            lock (_stateGate)
+                slots = GetActiveSlots();
 
-        /// <summary>サブを今すぐ点灯する（手動。点灯後しばらくは自動消灯しない）。</summary>
-        public Task<DdcResult> TurnSubOnAsync() => TurnOnCoreAsync("manual", notifyIfNotFound: true, isManual: true);
+            return CombineAsync(slots.Select(slot => TurnOffCoreAsync("manual", slot, SubOffKind.Manual)));
+        }
 
         /// <summary>
-        /// テスト消灯: 消灯して <see cref="AppConstants.TestOffSeconds"/> 秒後に自動で点灯する（DDC が効くかの確認用）。
+        /// 今すぐ点灯する（手動。点灯後しばらくは自動消灯しない）。
+        /// 今の対象に加えて、対象から外れたが消したままの枠も点ける（消えたまま残さないため）。
+        /// </summary>
+        public Task<DdcResult> TurnSubOnAsync()
+        {
+            MonitorSlot[] slots;
+            lock (_stateGate)
+                slots = GetActiveSlots().Union(AllSlots.Where(IsTurnedOff)).ToArray();
+
+            return CombineAsync(slots.Select(slot => TurnOnCoreAsync("manual", slot, notifyIfNotFound: true, isManual: true)));
+        }
+
+        /// <summary>
+        /// テスト消灯: 対象を消灯して <see cref="AppConstants.TestOffSeconds"/> 秒後に自動で点灯する（DDC が効くかの確認用）。
         /// 実行中にもう一度呼ばれても何もしない。
         /// </summary>
         public async Task RunTestOffAsync()
@@ -290,9 +430,16 @@ namespace SubMonitorSleeper
 
             try
             {
+                MonitorSlot[] slots;
+                lock (_stateGate)
+                    slots = GetActiveSlots();
+
                 AppendLifetimeLog("test-off start");
-                DdcResult off = await TurnOffCoreAsync("test", SubOffKind.Manual);
-                if (off != DdcResult.Success)
+                DdcResult[] off = await Task.WhenAll(slots.Select(slot => TurnOffCoreAsync("test", slot, SubOffKind.Manual)));
+
+                // 消せた枠だけ後で点ける（消せなかった枠は触らない）
+                MonitorSlot[] turnedOff = slots.Where((_, i) => off[i] == DdcResult.Success).ToArray();
+                if (turnedOff.Length == 0)
                     return;
 
                 await Task.Delay(TimeSpan.FromSeconds(AppConstants.TestOffSeconds));
@@ -301,7 +448,7 @@ namespace SubMonitorSleeper
                 if (IsExitingProcess)
                     return;
 
-                DdcResult on = await TurnOnCoreAsync("test", notifyIfNotFound: true, isManual: true);
+                DdcResult on = await CombineAsync(turnedOff.Select(slot => TurnOnCoreAsync("test", slot, notifyIfNotFound: true, isManual: true)));
                 AppendLifetimeLog($"test-off done on={on}");
             }
             finally
@@ -312,37 +459,51 @@ namespace SubMonitorSleeper
 
         public bool IsTestOffRunning => Volatile.Read(ref _testOffRunning) != 0;
 
-        private Task<DdcResult> TurnOffCoreAsync(string reason, SubOffKind kind)
+        /// <summary>複数の命令の結果を 1 つにまとめる（全部成功なら Success、そうでなければ最初の失敗）。</summary>
+        private static async Task<DdcResult> CombineAsync(IEnumerable<Task<DdcResult>> tasks)
         {
+            DdcResult[] results = await Task.WhenAll(tasks);
+            return results.FirstOrDefault(r => r != DdcResult.Success, DdcResult.Success);
+        }
+
+        private Task<DdcResult> TurnOffCoreAsync(string reason, MonitorSlot slot, SubOffKind kind)
+        {
+            // シャットダウン中は消さない（終了直前に点灯へ戻した後で消えると、次の起動まで消えたまま残るため）
+            if (_sessionEnding)
+                return Task.FromResult(DdcResult.Cancelled);
+
             uint offValue = GetPowerOffValue();
-            string? targetPath;
+            MonitorTarget target;
             lock (_stateGate)
             {
                 // 命令を出す「前」に記録して保存する。送信中に強制終了されても、次回起動時に点灯へ戻せるようにするため
-                _lastOffCommandUtc = DateTime.UtcNow;
-                _settings.SubTurnedOffByApp = true;
-                _offKind = kind;
-                targetPath = _settings.TargetMonitorDevicePath;
+                SlotState state = Slot(slot);
+                state.LastOffCommandUtc = DateTime.UtcNow;
+                state.OffKind = kind;
+                SetTurnedOff(slot, true);
+                target = GetTarget(slot);
             }
             SaveSettingsOnUiThread();
-            _idleMonitor?.ResetIdleCount();
+            _idleMonitor?.ResetIdleCount(slot);
 
             return EnqueueDdc(() =>
             {
-                DdcResult result = _ddc.SetPowerMode(offValue, verify: false, targetPath);
+                DdcResult result = _ddc.SetPowerMode(offValue, verify: false, target);
+                // Cancelled（終了処理中で送らなかった）は取り消さない。前の消灯で既に消えていることがあり、
+                // 記録を消すと終了時の点灯から漏れて消えたまま残るため（記録が残っていても点灯を送るだけで害はない）
                 if (result is DdcResult.MonitorNotFound or DdcResult.NoPhysicalMonitor)
                 {
                     // 命令そのものを送れていない＝消えていないので、「消したまま」の記録を取り消す
                     lock (_stateGate)
                     {
-                        _settings.SubTurnedOffByApp = false;
-                        _offKind = SubOffKind.None;
+                        SetTurnedOff(slot, false);
+                        Slot(slot).OffKind = SubOffKind.None;
                     }
                     SaveSettingsOnUiThread();
                 }
 
-                if (result != DdcResult.Success)
-                    ReportFailure(isOff: true, result, reason);
+                if (result is not (DdcResult.Success or DdcResult.Cancelled))
+                    ReportFailure(isOff: true, result, reason, slot);
 
                 return result;
             });
@@ -352,36 +513,36 @@ namespace SubMonitorSleeper
         /// true なら手動点灯（トレイ・ホットキー・カーソル進入・ウィンドウ出現・テスト）。
         /// 点灯後 <see cref="AppConstants.ManualOnGraceSeconds"/> 秒は自動消灯しない。
         /// </param>
-        /// <param name="targetPathOverride">対象を変えるときに旧対象へ送る場合だけ指定する。</param>
-        private Task<DdcResult> TurnOnCoreAsync(string reason, bool notifyIfNotFound, bool isManual, string? targetPathOverride = null)
+        /// <param name="targetOverride">対象を変えるときに旧対象へ送る場合だけ指定する。</param>
+        private Task<DdcResult> TurnOnCoreAsync(string reason, MonitorSlot slot, bool notifyIfNotFound, bool isManual, MonitorTarget? targetOverride = null)
         {
-            string? targetPath;
+            MonitorTarget target;
             lock (_stateGate)
             {
                 // 猶予は「頼んだ時点」から数える（DDC の応答待ちの間に判定ループが消してしまわないように）
                 if (isManual)
-                    _autoOffSuppressedUntilTick = Environment.TickCount64 + AppConstants.ManualOnGraceSeconds * 1000L;
-                targetPath = targetPathOverride ?? _settings.TargetMonitorDevicePath;
+                    Slot(slot).AutoOffSuppressedUntilTick = Environment.TickCount64 + AppConstants.ManualOnGraceSeconds * 1000L;
+                target = targetOverride ?? GetTarget(slot);
             }
 
             return EnqueueDdc(() =>
             {
                 // 点灯は読み戻して確認する（点いたつもりで消えたまま、が一番困るため）
-                DdcResult result = _ddc.SetPowerMode(AppConstants.PowerModeOn, verify: true, targetPath);
+                DdcResult result = _ddc.SetPowerMode(AppConstants.PowerModeOn, verify: true, target);
                 if (result == DdcResult.Success)
                 {
                     lock (_stateGate)
                     {
-                        _settings.SubTurnedOffByApp = false;
-                        _offKind = SubOffKind.None;
+                        SetTurnedOff(slot, false);
+                        Slot(slot).OffKind = SubOffKind.None;
                     }
                     SaveSettingsOnUiThread();
-                    _idleMonitor?.ResetIdleCount();
+                    _idleMonitor?.ResetIdleCount(slot);
                     return result;
                 }
 
-                if (result != DdcResult.MonitorNotFound || notifyIfNotFound)
-                    ReportFailure(isOff: false, result, reason);
+                if (result != DdcResult.Cancelled && (result != DdcResult.MonitorNotFound || notifyIfNotFound))
+                    ReportFailure(isOff: false, result, reason, slot);
 
                 return result;
             });
@@ -392,9 +553,10 @@ namespace SubMonitorSleeper
         {
             lock (_stateGate)
             {
-                // 終了処理が始まっていたら送らない（終了時の点灯より後に、待ち行列の消灯が走って消えたまま残るのを防ぐ）
+                // 終了処理・シャットダウンが始まっていたら送らない
+                // （終了時の点灯より後に、待ち行列の消灯が走って消えたまま残るのを防ぐ）
                 Task<DdcResult> next = _ddcChain.ContinueWith(
-                    _ => IsExitingProcess ? DdcResult.Cancelled : work(),
+                    _ => IsExitingProcess || _sessionEnding ? DdcResult.Cancelled : work(),
                     CancellationToken.None,
                     TaskContinuationOptions.None,
                     TaskScheduler.Default);
@@ -415,25 +577,60 @@ namespace SubMonitorSleeper
 
         public IReadOnlyList<MonitorInfo> GetMonitors() => MonitorEnumerator.GetMonitors();
 
-        public void SetTargetMonitor(string? devicePath)
+        public IReadOnlyList<MonitorTarget> GetActiveTargets()
         {
-            string? oldPath;
-            bool wasOff;
+            lock (_stateGate)
+                return GetActiveSlots().Select(GetTarget).ToArray();
+        }
+
+        public void SetTargetMonitor(MonitorTargetMode mode, string? devicePath)
+        {
+            if (!Enum.IsDefined(mode))
+                return;
+
+            // 消したままの枠と、その「変える前の」送り先を控えておく
+            var offTargets = new List<(MonitorSlot Slot, MonitorTarget Target)>();
             lock (_stateGate)
             {
-                oldPath = _settings.TargetMonitorDevicePath;
-                if (string.Equals(oldPath, devicePath, StringComparison.OrdinalIgnoreCase))
+                // 「サブだけ」以外では対象モニターの指定は使わないので、今の値を残す（戻したときに元の指定に戻る）
+                string? newPath = mode == MonitorTargetMode.Sub ? devicePath : _settings.TargetMonitorDevicePath;
+                if (GetTargetMode() == mode
+                    && string.Equals(_settings.TargetMonitorDevicePath, newPath, StringComparison.OrdinalIgnoreCase))
                     return;
 
-                wasOff = _settings.SubTurnedOffByApp;
-                _settings.TargetMonitorDevicePath = devicePath;
+                foreach (MonitorSlot slot in AllSlots)
+                {
+                    if (IsTurnedOff(slot))
+                        offTargets.Add((slot, GetTarget(slot)));
+                }
+
+                _settings.TargetMode = mode;
+                _settings.TargetMonitorDevicePath = newPath;
             }
             SaveSettingsOnUiThread();
             _idleMonitor?.ResetIdleCount();
 
             // 消灯中に対象を変えたら、旧対象を点灯に戻す（新しい対象からは旧対象を操作できなくなり、消えたまま残るため）
-            if (wasOff)
-                _ = TurnOnCoreAsync("retarget", notifyIfNotFound: true, isManual: true, targetPathOverride: oldPath);
+            foreach ((MonitorSlot slot, MonitorTarget oldTarget) in offTargets)
+                _ = TurnOnCoreAsync("retarget", slot, notifyIfNotFound: true, isManual: true, targetOverride: oldTarget);
+        }
+
+        public void SetAutoOffSeconds(int seconds)
+        {
+            // 負の値は「Windows の設定に従う」にそろえる
+            if (seconds < 0)
+                seconds = AppConstants.AutoOffFollowWindows;
+
+            lock (_stateGate)
+            {
+                if (_settings.AutoOffSeconds == seconds)
+                    return;
+                _settings.AutoOffSeconds = seconds;
+            }
+            _settings.Save();
+
+            // 変える前の待ち時間で数えていた分で、すぐ消えないよう数え直す
+            _idleMonitor?.ResetIdleCount();
         }
 
         public void SetPowerOffValue(uint value)
@@ -492,12 +689,12 @@ namespace SubMonitorSleeper
 
         // ───────── 通知 ─────────
 
-        private void ReportFailure(bool isOff, DdcResult result, string reason)
+        private void ReportFailure(bool isOff, DdcResult result, string reason, MonitorSlot slot)
         {
-            AppendLifetimeLog($"ddc-{(isOff ? "off" : "on")}-failed reason={reason} result={result}");
+            AppendLifetimeLog($"ddc-{(isOff ? "off" : "on")}-failed slot={slot} reason={reason} result={result}");
 
             // D6 が通らない（応答なし・確認できない）なら、勝手に消し続けないよう自動消灯を止める。
-            // サブ未接続（MonitorNotFound）は D6 の問題ではないので止めない
+            // モニター未接続（MonitorNotFound）は D6 の問題ではないので止めない
             bool pausedNow = false;
             if (result is DdcResult.SetFailed or DdcResult.NoPhysicalMonitor or DdcResult.VerifyFailed)
             {
@@ -522,7 +719,8 @@ namespace SubMonitorSleeper
             string title = Strings.Get(isOff ? "Tray_DdcOffFailedTitle" : "Tray_DdcOnFailedTitle");
             string body = Strings.Get(result switch
             {
-                DdcResult.MonitorNotFound => "Ddc_MonitorNotFound",
+                // メインが見つからないことは普通ないが、念のためサブと文言を分ける
+                DdcResult.MonitorNotFound => slot == MonitorSlot.Main ? "Ddc_MainMonitorNotFound" : "Ddc_MonitorNotFound",
                 DdcResult.NoPhysicalMonitor => "Ddc_NoPhysicalMonitor",
                 DdcResult.VerifyFailed => "Ddc_VerifyFailed",
                 _ => "Ddc_SetFailed"
@@ -584,9 +782,11 @@ namespace SubMonitorSleeper
             _idleMonitor = null;
             _hotkey?.Dispose();
             _hotkey = null;
+            _sessionEndWatcher?.Dispose();
+            _sessionEndWatcher = null;
 
             // 終了時は必ず点灯に戻す（消えたまま常駐が居なくなると、手で電源ボタンを押すしかなくなるため）
-            RestoreSubMonitorSync("exit");
+            RestoreAllSync("exit");
         }
 
         /// <summary>
@@ -597,35 +797,51 @@ namespace SubMonitorSleeper
         {
             try
             {
-                RestoreSubMonitorSync(reason);
+                RestoreAllSync(reason);
             }
             catch
             {
             }
         }
 
-        /// <summary>消灯したままなら、その場で（同期的に）点灯へ戻す。終了・クラッシュの経路では非同期を待てないため。</summary>
-        private void RestoreSubMonitorSync(string reason)
+        /// <summary>
+        /// 消灯したままの枠（サブ・メイン）を、その場で（同期的に）点灯へ戻す。
+        /// 終了・シャットダウン・クラッシュの経路では非同期を待てないため。
+        /// </summary>
+        private void RestoreAllSync(string reason)
         {
-            string? targetPath;
+            var targets = new List<(MonitorSlot Slot, MonitorTarget Target)>();
             lock (_stateGate)
             {
-                if (!_settings.SubTurnedOffByApp)
-                    return;
-                targetPath = _settings.TargetMonitorDevicePath;
+                foreach (MonitorSlot slot in AllSlots)
+                {
+                    if (IsTurnedOff(slot))
+                        targets.Add((slot, GetTarget(slot)));
+                }
             }
 
-            // DdcController 内のロックで、走行中の命令が終わってから送られる（I2C の命令は混ざらない）
-            DdcResult result = _ddc.SetPowerMode(AppConstants.PowerModeOn, verify: true, targetPath);
-            AppendLifetimeLog($"restore reason={reason} result={result}");
-            if (result != DdcResult.Success)
+            if (targets.Count == 0)
                 return;
 
-            lock (_stateGate)
+            bool changed = false;
+            foreach ((MonitorSlot slot, MonitorTarget target) in targets)
             {
-                _settings.SubTurnedOffByApp = false;
-                _offKind = SubOffKind.None;
+                // DdcController 内のロックで、走行中の命令が終わってから送られる（I2C の命令は混ざらない）
+                DdcResult result = _ddc.SetPowerMode(AppConstants.PowerModeOn, verify: true, target);
+                AppendLifetimeLog($"restore reason={reason} slot={slot} result={result}");
+                if (result != DdcResult.Success)
+                    continue;
+
+                lock (_stateGate)
+                {
+                    SetTurnedOff(slot, false);
+                    Slot(slot).OffKind = SubOffKind.None;
+                }
+                changed = true;
             }
+
+            if (!changed)
+                return;
 
             try
             {

@@ -44,15 +44,15 @@ namespace SubMonitorSleeper.Services
         /// true なら書き込み後に読み戻して値が一致するか確かめる（点灯用）。
         /// 消灯後はモニターが応答しなくなる機種もあるため、消灯では false にする。
         /// </param>
-        /// <param name="targetDevicePath">対象モニターの固定 ID（null なら自動＝メイン以外の先頭）。</param>
-        public DdcResult SetPowerMode(uint value, bool verify, string? targetDevicePath)
+        /// <param name="target">送る相手（サブ / メイン）。送る直前に探し直す。</param>
+        public DdcResult SetPowerMode(uint value, bool verify, MonitorTarget target)
         {
             lock (_gate)
             {
                 DdcResult result = DdcResult.MonitorNotFound;
                 for (int attempt = 1; attempt <= AppConstants.DdcRetryCount; attempt++)
                 {
-                    result = TrySetPowerModeOnce(value, verify, targetDevicePath);
+                    result = TrySetPowerModeOnce(value, verify, target);
 
                     // サブが接続されていないなら、何度やっても同じなのですぐ返す
                     if (result is DdcResult.Success or DdcResult.MonitorNotFound)
@@ -66,13 +66,13 @@ namespace SubMonitorSleeper.Services
             }
         }
 
-        private static DdcResult TrySetPowerModeOnce(uint value, bool verify, string? targetDevicePath)
+        private static DdcResult TrySetPowerModeOnce(uint value, bool verify, MonitorTarget target)
         {
             // HMONITOR はモニターの抜き差しや解像度変更で変わるので、毎回探し直す（覚えておかない）
-            MonitorInfo? target = MonitorEnumerator.Resolve(targetDevicePath);
-            if (target == null)
+            MonitorInfo? resolved = target.Resolve();
+            if (resolved == null)
                 return DdcResult.MonitorNotFound;
-            IntPtr hMonitor = target.HMonitor;
+            IntPtr hMonitor = resolved.HMonitor;
 
             if (!NativeMethods.GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) || count == 0)
                 return DdcResult.NoPhysicalMonitor;

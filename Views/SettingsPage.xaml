@@ -13,7 +13,7 @@
 
                 <TextBlock x:Uid="Settings_SectionMonitor" Style="{StaticResource SettingsSectionHeaderFirstStyle}" />
 
-                <!-- 対象モニター: 先頭は「自動（メイン以外）」、続いて接続中のモニター -->
+                <!-- 対象モニター: 「自動（メイン以外）」「メインだけ」「メインとサブの両方」、続いて接続中のモニター -->
                 <controls:SettingsCard>
                     <controls:SettingsCard.Header>
                         <TextBlock x:Uid="Settings_TargetMonitor" Style="{StaticResource CardHeaderTextStyle}" />
@@ -51,12 +51,14 @@
                             LostFocus="HotkeyButton_LostFocus" />
                 </controls:SettingsCard>
 
-                <!-- 待ち時間: Windows の「画面をオフにする」時間（読み取り専用） -->
+                <!-- 待ち時間: 先頭は「Windows の設定に従う（今の値）」、続いて固定の時間、末尾に「なし」 -->
                 <controls:SettingsCard>
                     <controls:SettingsCard.Header>
                         <TextBlock x:Uid="Settings_WaitTime" Style="{StaticResource CardHeaderTextStyle}" />
                     </controls:SettingsCard.Header>
-                    <TextBlock x:Name="WaitTimeText" VerticalAlignment="Center" />
+                    <ComboBox x:Name="WaitTimeComboBox"
+                              Style="{StaticResource CompactComboBoxThemeStyle}"
+                              SelectionChanged="WaitTimeComboBox_SelectionChanged" />
                 </controls:SettingsCard>
 
                 <!-- テスト消灯: D6 で消灯 → 数秒後に自動で点灯（DDC/CI が効くかの確認用）。説明欄には対象モニターを出す -->
