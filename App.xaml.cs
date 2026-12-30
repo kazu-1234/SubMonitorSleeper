@@ -1,4 +1,4 @@
-// v1.2.2
+// v1.2.3
 
 using Microsoft.UI.Xaml;
 using System;

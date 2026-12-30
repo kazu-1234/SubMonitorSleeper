@@ -1,24 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- 共通のビルド設定・パッケージの版・参照は Shared にある。ここにはこのアプリ固有の値だけを書く。
+       正本は ..\WinUiAppTemplate\Shared で、scripts\sync-shared.ps1 が Shared\ へ同期する（Shared\ は直接書き換えない） -->
+  <Import Project="Shared\WinUiApp.props" />
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
-    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>SubMonitorSleeper</RootNamespace>
     <AssemblyName>SubMonitorSleeper</AssemblyName>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- exe 自体のアイコン（エクスプローラー・ショートカット・タスクバーに出る） -->
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
-    <Platforms>x86;x64;ARM64</Platforms>
-    <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
-    <Platform Condition="'$(Platform)' == '' Or '$(Platform)' == 'AnyCPU'">x64</Platform>
-    <UseWinUI>true</UseWinUI>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <WindowsPackageType>None</WindowsPackageType>
-    <ApplicationDefaultLanguage>ja-JP</ApplicationDefaultLanguage>
-    <Version>1.2.2</Version>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <DefineConstants>DISABLE_XAML_GENERATED_MAIN;DISABLE_XAML_GENERATED_BREAK_ON_UNHANDLED_EXCEPTION</DefineConstants>
+    <Version>1.2.3</Version>
   </PropertyGroup>
   <ItemGroup>
     <!-- アイコンを Assets/AppIcon.ico に配置すると自動でコピーされる（未配置でも既定表示で動作する） -->
@@ -26,27 +15,6 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.250402" />
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.0.1" />
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-    <PackageReference Include="TaskScheduler" Version="2.12.2" />
-  </ItemGroup>
-  <ItemGroup>
-    <!-- 共通基盤 WinUiShared は Template（..\WinUiAppTemplate\Shared）が正本。リポ単体でビルドできるようにコピーを Shared\ に同梱する。
-         直すときは Template 側を直し、scripts\sync-shared.ps1 で同期する（Shared\ を直接書き換えない） -->
-    <Compile Remove="Shared\**\*" />
-    <None Remove="Shared\**\*" />
-    <ProjectReference Include="Shared\WinUiShared.csproj" />
-  </ItemGroup>
-  <!--
-    dotnet publish（未パッケージ・自己完結）では、アプリ本体の <AssemblyName>.pri が publish フォルダへコピーされないことがある
-    （WinUiShared.pri などは入る）。.pri には XAML と .resw の文言が入っており、無いとインストール版だけが起動直後に
-    何も出さず終了する（Debug 実行は正常・ログにも例外が出ない）。publish の後にビルド出力から明示的にコピーする。
-  -->
-  <Target Name="CopyAppPriToPublishDir" AfterTargets="Publish">
-    <Copy SourceFiles="$(OutDir)$(TargetName).pri"
-          DestinationFolder="$(PublishDir)"
-          Condition="Exists('$(OutDir)$(TargetName).pri')" />
-  </Target>
+  <!-- 共通のパッケージ・Shared の参照・publish 後の処理 -->
+  <Import Project="Shared\WinUiApp.targets" />
 </Project>
