@@ -7,7 +7,7 @@
     <AssemblyName>SubMonitorSleeper</AssemblyName>
     <!-- exe 自体のアイコン（エクスプローラー・ショートカット・タスクバーに出る） -->
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
-    <Version>1.2.3</Version>
+    <Version>1.2.4</Version>
   </PropertyGroup>
   <ItemGroup>
     <!-- アイコンを Assets/AppIcon.ico に配置すると自動でコピーされる（未配置でも既定表示で動作する） -->
